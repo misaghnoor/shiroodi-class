@@ -6,6 +6,13 @@ if (!C || typeof navItems !== 'function') return;
 
 const fa = C.fa, esc = C.esc, faNum = C.faNum, jShort = C.jShort, todayISO = C.todayISO, jLabel = C.jLabel, weekDay = C.weekDay;
 
+/* تابع محلی — چون در ClassCore نیست */
+function shiftISO(iso, days) {
+  const d = C.isoToDate(iso);
+  d.setDate(d.getDate() + days);
+  return C.dateToISO(d);
+}
+
 /* ---------- وضعیت محلی ---------- */
 const BUI = { tab: 'send', selStu: '', selNews: '', sending: false };
 
