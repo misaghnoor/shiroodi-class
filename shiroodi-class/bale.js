@@ -106,7 +106,7 @@ function buildAbsentAlert(absentMap) {
 function buildWeeklyReport() {
   const st = S();
   const today = todayISO();
-  const weekStart = C.shiftISO(today, -6);
+  const weekStart = shiftISO(today, -6);
   const days = Object.keys(st.attendance || {}).filter(d => d >= weekStart && d <= today).sort();
   let totalPr = 0, totalDays = 0;
   days.forEach(d => {
@@ -219,7 +219,7 @@ function checkAutoEvents() {
           const v = st.attendance?.[d]?.[s.id];
           if (v === 'absent') count++;
           else if (v && v !== 'excused') break;
-          d = C.shiftISO(d, -1);
+          d = shiftISO(d, -1);
         }
         if (count >= cfg.absentAlertDays) absentMap[s.id] = count;
       });
