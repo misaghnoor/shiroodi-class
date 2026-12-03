@@ -1,51 +1,45 @@
-/* bale-core.js — هستهٔ ارتباط با پیام‌رسان بله */
+/* bale-core.js v2 — هستهٔ ارتباط با بله (از طریق پروکسی سرور) */
 (function () {
 'use strict';
 const BK = 'sh_bale_cfg';
 const LK = 'sh_bale_log';
 
 const BaleAPI = {
-  base(token) { return 'https://tapi.bale.ai/bot' + token + '/'; },
-
-  async call(token, method, data) {
-    const r = await fetch(this.base(token) + method, {
+  // همهٔ درخواست‌ها از پروکسی سرور رد می‌شوند
+  async call(token, method, payload, photo) {
+    if (!token) throw new Error('توکن ربات تنظیم نشده است');
+    if (!method) throw new Error('متد API مشخص نیست');
+    
+    const r = await fetch('/api/bale', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
+      body: JSON.stringify({ token, method, payload: payload || {}, photo })
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.ok) throw new Error(j.description || 'خطای ارتباط با بله (کد ' + r.status + ')');
+    if (!r.ok || !j.ok) {
+      throw new Error(j.description || 'خطای ارتباط با بله (کد ' + r.status + ')');
+    }
     return j.result;
   },
 
-  async getMe(token) { return this.call(token, 'getMe', {}); },
+  getMe(token) { return this.call(token, 'getMe', {}); },
 
-  async sendMessage(token, chatId, text, opts = {}) {
+  sendMessage(token, chatId, text, opts = {}) {
     return this.call(token, 'sendMessage', {
       chat_id: chatId,
       text: text,
       parse_mode: opts.parseMode || 'HTML',
-      disable_web_page_preview: true,
-      reply_markup: opts.replyMarkup || undefined
+      disable_web_page_preview: true
     });
   },
 
-  async sendPhoto(token, chatId, photoData, caption) {
-    // ارسال عکس به‌صورت base64 از طریق FormData
-    const fd = new FormData();
-    fd.append('chat_id', chatId);
-    if (photoData.startsWith('data:')) {
-      const blob = dataURLtoBlob(photoData);
-      fd.append('photo', blob, 'report.png');
-    } else {
-      fd.append('photo', photoData);
-    }
-    if (caption) fd.append('caption', caption);
+  async sendPhoto(token, chatId, dataUrl, caption) {
+    const base64 = dataUrl.split(',')[1];
+    return this.call(token, 'sendPhoto', { chat_id: chatId, caption }, { data: base64 });
+  },
 
-    const r = await fetch(this.base(token) + 'sendPhoto', { method: 'POST', body: fd });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.ok) throw new Error(j.description || 'خطا در ارسال عکس');
-    return j.result;
+  async getUpdates(token) {
+    return this.call(token, 'getUpdates', {});
   }
 };
 
@@ -58,7 +52,7 @@ function dataURLtoBlob(dataURL) {
   return new Blob([arr], { type: mime });
 }
 
-/* ---------- تنظیمات بله (ذخیره در مرورگر معلم) ---------- */
+/* ---------- تنظیمات بله ---------- */
 function getBaleCfg() {
   try { return JSON.parse(localStorage.getItem(BK)) || {}; } catch { return {}; }
 }
@@ -82,7 +76,7 @@ function addBaleLog(entry) {
   localStorage.setItem(LK, JSON.stringify(log));
 }
 
-/* ---------- ساخت عکس کارنامه برای ارسال ---------- */
+/* ---------- ساخت عکس کارنامه ---------- */
 function buildReportImage(st, sid) {
   const C = globalThis.ClassCore;
   if (!C) return null;
@@ -96,14 +90,12 @@ function buildReportImage(st, sid) {
   cv.width = W; cv.height = H;
   const x = cv.getContext('2d');
 
-  // پس‌زمینه
   const grad = x.createLinearGradient(0, 0, W, H);
   grad.addColorStop(0, '#0b3b3c');
   grad.addColorStop(1, '#0d9488');
   x.fillStyle = grad;
   x.fillRect(0, 0, W, H);
 
-  // سربرگ
   x.fillStyle = 'rgba(255,255,255,.1)';
   x.fillRect(0, 0, W, 90);
   x.fillStyle = '#fff';
@@ -114,13 +106,11 @@ function buildReportImage(st, sid) {
   x.fillStyle = 'rgba(255,255,255,.8)';
   x.fillText(st.meta.className + ' • ' + st.meta.year, W - 30, 68);
 
-  // نام دانش‌آموز
   x.fillStyle = '#ffe9c2';
   x.font = 'bold 26px Vazirmatn, Tahoma';
   x.textAlign = 'center';
   x.fillText('📋 کارنامهٔ ' + s.name, W / 2, 130);
 
-  // اطلاعات
   x.font = '16px Vazirmatn, Tahoma';
   x.fillStyle = '#fff';
   x.textAlign = 'right';
@@ -146,40 +136,6 @@ function buildReportImage(st, sid) {
     y += 46;
   });
 
-  // دروس
-  const latest = {};
-  [...st.assessments].sort((a, bb) => String(a.date).localeCompare(String(bb.date)))
-    .forEach(a => a.subjects.forEach(sub => {
-      const gv = st.grades?.[a.id]?.[sub]?.[sid];
-      if (gv != null) latest[sub] = gv;
-    }));
-
-  x.fillStyle = '#ffe9c2';
-  x.font = 'bold 16px Vazirmatn, Tahoma';
-  x.textAlign = 'center';
-  if (Object.keys(latest).length) {
-    x.fillText('آخرین وضعیت دروس:', W / 2, y + 10);
-    y += 35;
-    x.font = '14px Vazirmatn, Tahoma';
-    x.fillStyle = '#fff';
-    const entries = Object.entries(latest).slice(0, 8);
-    const colW = (W - 80) / Math.min(entries.length, 4);
-    entries.forEach(([sub, gv], i) => {
-      const col = i % 4;
-      const row = Math.floor(i / 4);
-      const cx = 40 + col * colW;
-      const cy = y + row * 30;
-      const l = C.levelFor(st, gv);
-      x.textAlign = 'right';
-      x.fillText(sub + ': ', cx + colW - 10, cy);
-      x.fillStyle = '#ffe9c2';
-      x.textAlign = 'left';
-      x.fillText(l ? l.icon + ' ' + l.label : String(gv), cx, cy);
-      x.fillStyle = '#fff';
-    });
-  }
-
-  // فوتر
   x.textAlign = 'center';
   x.fillStyle = 'rgba(255,255,255,.6)';
   x.font = '12px Vazirmatn, Tahoma';
@@ -231,7 +187,6 @@ function buildTextReport(st, type, opts = {}) {
     }
   }
   else if (type === 'classReport') {
-    const subs = st.subjects || [];
     p('📊 <b>گزارش کلی کلاس</b>');
     p('🏫 ' + st.meta.school + ' — ' + st.meta.className);
     p('📆 ' + C.jLabel(today));
@@ -239,25 +194,8 @@ function buildTextReport(st, type, opts = {}) {
     p('👦 تعداد دانش‌آموزان: <b>' + fa(st.students.length) + '</b>');
     p('📝 تعداد ارزشیابی‌ها: <b>' + fa(st.assessments.length) + '</b>');
     p('📅 روزهای ثبت حضور: <b>' + fa(Object.keys(st.attendance || {}).length) + '</b>');
-    p('');
-    p('📚 <b>میانگین دروس:</b>');
-    subs.forEach(sub => {
-      const avg = C.subjectAvg(st, sub);
-      if (avg > 0) {
-        const max = st.meta.numericMax || 20;
-        p('  ' + sub + ': ' + faNum2(avg / C.LMAX(st) * max, 1) + ' از ' + fa(max));
-      }
-    });
-    // برترین‌ها
-    const wg = st.students.map(s => ({ ...s, ...C.stats(st, s.id) }))
-      .filter(s => s.cnt > 0)
-      .sort((a, b) => b.avg - a.avg)
-      .slice(0, 3);
-    if (wg.length) {
-      p('');
-      p('🏆 <b>برترین‌های کلاس:</b>');
-      wg.forEach((s, i) => p('  ' + ['🥇', '🥈', '🥉'][i] + ' ' + s.name));
-    }
+    p('⭐ رویدادهای انضباطی: <b>' + fa((st.discipline || []).length) + '</b>');
+    p('🧩 گروه‌ها: <b>' + fa(st.groups.length) + '</b>');
   }
   else if (type === 'studentReport' && opts.sid) {
     const s = C.stuById(st, opts.sid);
@@ -273,32 +211,6 @@ function buildTextReport(st, type, opts = {}) {
     p('📊 میانگین: <b>' + (b.cnt ? faNum2(b.avg / C.LMAX(st) * max, 1) + ' از ' + fa(max) : '—') + '</b>');
     p('📅 حضور: <b>' + b.attRate + '٪</b>');
     p('⭐ امتیاز انضباطی: <b>' + (b.pts > 0 ? '+' : '') + fa(b.pts) + '</b>');
-    p('');
-    // آخرین نمرات
-    const latest = {};
-    [...st.assessments].sort((a, bb) => String(a.date).localeCompare(String(bb.date)))
-      .forEach(a => a.subjects.forEach(sub => {
-        const gv = st.grades?.[a.id]?.[sub]?.[opts.sid];
-        if (gv != null) latest[sub] = gv;
-      }));
-    if (Object.keys(latest).length) {
-      p('📚 <b>آخرین وضعیت دروس:</b>');
-      Object.entries(latest).forEach(([sub, gv]) => {
-        const l = C.levelFor(st, gv);
-        p('  ' + sub + ': ' + (l ? l.icon + ' ' + l.label : gv));
-      });
-    }
-  }
-  else if (type === 'news' && opts.newsId) {
-    const n = (st.news || []).find(nn => nn.id === opts.newsId);
-    if (n) {
-      p('📢 <b>' + n.title + '</b>');
-      p('');
-      p(n.body);
-      p('');
-      p('🏫 ' + st.meta.school + ' — ' + st.meta.className);
-      p('📅 ' + C.jLabel(n.date));
-    }
   }
 
   p('');
