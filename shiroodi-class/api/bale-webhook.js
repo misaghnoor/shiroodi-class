@@ -15,10 +15,19 @@ async function read(table, query) {
   return { ok: r.ok, status: r.status, rows: Array.isArray(j) ? j : null, raw: t };
 }
 async function bale(method, payload) {
-  const r = await fetch(`https://tapi.bale.ai/bot${TOKEN}/${method}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {})
-  });
-  return r.json().catch(() => ({ ok: false }));
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(`https://tapi.bale.ai/bot${TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+      signal: ctl.signal
+    });
+    return await r.json().catch(() => ({ ok: false, description: 'پاسخ نامعتبر' }));
+  } catch (e) {
+    return { ok: false, description: 'بله جواب نداد: ' + String(e.name || e.message) };
+  } finally { clearTimeout(t); }
 }
 const send = (chat, text, kb) => bale('sendMessage', {
   chat_id: chat, text, parse_mode: 'HTML', reply_markup: kb ? { inline_keyboard: kb } : undefined
