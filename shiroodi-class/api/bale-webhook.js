@@ -14,6 +14,15 @@ async function rq(url, opt = {}, ms = 7000) {
 const sbGet = (tb, q) => rq(`${U}/rest/v1/${tb}?${q}`, { headers: H() });
 const bale = (m, p) => rq(`https://tapi.bale.ai/bot${T}/${m}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p || {}) });
 const send = (chat, text, kb) => bale('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', reply_markup: kb ? { inline_keyboard: kb } : undefined });
+/* تبدیل هر شکل کد به عدد خالص: فارسی/عربی، فاصله، خط تیره */
+function normCode(s) {
+  return String(s || '')
+    .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+    .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/[\s\-ـ_.]/g, '')
+    .replace(/^\/register@?\S*/i, '')
+    .replace(/\D/g, '');
+}
 
 /* ---------- داده ---------- */
 function pick(row) {
@@ -368,34 +377,47 @@ export default async function handler(req, res) {
     const chat = msg.chat.id, text = msg.text.trim(), nm = msg.from?.first_name || 'کاربر';
     const un = msg.from?.username || '';
 
-    if (text.startsWith('/start') || text.startsWith('/menu')) {
+       if (text.startsWith('/start') || text.startsWith('/menu')) {
       const reg = await getReg(chat);
       if (reg) return res.status(200).json(await send(chat, `👋 سلام <b>${reg.name}</b>!\nاز منو انتخاب کن:`, menuOf(reg.role)));
-      return res.status(200).json(await send(chat, `👋 سلام ${nm}!\n\nکد خود را بفرست:\n<code>/register 123456</code>\n\n(دانش‌آموز: کد ۶ رقمی • معلم/مدیر: کد مدیریت)`));
-    }
-    if (text.startsWith('/help')) { const reg = await getReg(chat); return res.status(200).json(await send(chat, mHelp(reg?.role), reg?BACK:undefined)); }
-    if (text.startsWith('/unreg')) {
-      await rq(`${U}/rest/v1/bale_registrations?chat_id=eq.${encodeURIComponent(String(chat))}`, { method:'DELETE', headers:H() });
-      return res.status(200).json(await send(chat, '✅ ثبت‌نام لغو شد.'));
-    }
-    if (text.startsWith('/register') || /^\d{4,12}$/.test(text.replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))) {
-      const code = text.replace('/register','').replace(/@\S+/,'').trim().replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
-      if (!/^\d{4,12}$/.test(code)) return res.status(200).json(await send(chat, '⚠️ کد نامعتبر.\nنمونه: <code>/register 123456</code>'));
-      const st = await getState();
-      if (!st) return res.status(200).json(await send(chat, '❌ دادهٔ کلاس خوانده نشد.'));
-      let name='', role='student', sid=null;
-      if (String(st.meta?.teacherCode||'') === code) { name = st.meta?.teacher||'معلم'; role='teacher'; }
-      else if (String(st.meta?.principalCode||'') === code) { name = st.meta?.principal||'مدیر'; role='principal'; }
-      else {
-        const s = (st.students||[]).find(x=>String(x.code)===code);
-        if (!s) return res.status(200).json(await send(chat, '❌ این کد در سامانه نیست.'));
-        name = s.name; sid = s.id;
-      }
-      const w = await register(chat, code, name, role, sid, un);
-      if (!w.ok) return res.status(200).json(await send(chat, '❌ ذخیرهٔ ثبت‌نام ناموفق:\n<code>'+w.err+'</code>\nبه معلم اطلاع دهید.'));
-      return res.status(200).json(await send(chat, `✅ <b>ثبت‌نام موفق!</b>\n\n👤 ${name}\n🎭 ${role==='student'?'👦 دانش‌آموز':role==='teacher'?'👨‍🏫 معلم':'🏛️ مدیر'}\n\nاز منو انتخاب کن:`, menuOf(role)));
+      return res.status(200).json(await send(chat,
+        `👋 سلام ${nm}!\n\n` +
+        `🔑 فقط <b>کد ۶ رقمی</b> خودت را همین‌جا بفرست.\n\n` +
+        `مثلاً:\n<code>123456</code>\n\n` +
+        `کد را از معلم بگیر. همین! 🙂`));
     }
 
+    if (text.startsWith('/help')) { const reg = await getReg(chat); return res.status(200).json(await send(chat, mHelp(reg?.role), reg ? BACK : undefined)); }
+
+    if (text.startsWith('/unreg')) {
+      await rq(`${U}/rest/v1/bale_registrations?chat_id=eq.${encodeURIComponent(String(chat))}`, { method: 'DELETE', headers: H() });
+      return res.status(200).json(await send(chat, '✅ ثبت‌نام لغو شد.\nبرای شروع دوباره کد خود را بفرست.'));
+    }
+
+    /* ★ ثبت‌نام با کد خالی — بدون هیچ دستور ★ */
+    const rawCode = normCode(text);
+    if (/^\d{4,12}$/.test(rawCode)) {
+      const st = await getState();
+      if (!st) return res.status(200).json(await send(chat, '❌ دادهٔ کلاس خوانده نشد. کمی بعد دوباره بفرست.'));
+
+      let name = '', role = 'student', sid = null;
+      if (String(st.meta?.teacherCode || '') === rawCode) { name = st.meta?.teacher || 'معلم'; role = 'teacher'; }
+      else if (String(st.meta?.principalCode || '') === rawCode) { name = st.meta?.principal || 'مدیر'; role = 'principal'; }
+      else {
+        const s = (st.students || []).find(x => String(x.code) === rawCode);
+        if (!s) return res.status(200).json(await send(chat,
+          `❌ این کد در سامانه نیست.\n\nکد را دقیق بفرست (۶ رقم).\nاگر مطمئنی درست است، به معلم بگو.`));
+        name = s.name; sid = s.id;
+      }
+
+      const w = await register(chat, rawCode, name, role, sid, un);
+      if (!w.ok) return res.status(200).json(await send(chat, '❌ ذخیره نشد:\n<code>' + w.err + '</code>\nبه معلم اطلاع بده.'));
+
+      return res.status(200).json(await send(chat,
+        `✅ <b>ثبت‌نام شد!</b>\n\n👤 ${name}\n\n` +
+        `از این به بعد کارنامه، نمرات و حضورت همین‌جا می‌آید.\nاز دکمه‌های زیر انتخاب کن 👇`,
+        menuOf(role)));
+    }
     const reg = await getReg(chat);
     if (!reg) return res.status(200).json(await send(chat, 'برای شروع:\n<code>/register کد</code>'));
     const st = await getState();
