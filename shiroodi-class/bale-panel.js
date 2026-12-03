@@ -7,6 +7,108 @@ const fa = C.fa, esc = C.esc, faNum = C.faNum, todayISO = C.todayISO, jLabel = C
 const stats = C.stats, stuById = C.stuById, LMAX = C.LMAX, aiStudent = C.aiStudent, groupRanks = C.groupRanks;
 
 const BP = { tab: 'home', regs: [], loaded: false, err: '' };
+const DEF = {
+  student: { report:true, rank:true, att:true, grades:true, subs:true, pts:true, court:true, grp:true, role:true, ai:true, quiz:true, poll:true, news:true, info:true, msg:true, unreg:true },
+  teacher: { today:true, absent:true, week:true, top:true, risk:true, groups:true, asmt:true, regs:true, bcnews:true, bc:true, search:true },
+  auto: { absent:true, lowGrade:true, discipline:true, daily:false, weekly:false, welcome:true },
+  privacy: { showRank:true, showClassAvg:true, showMembers:true },
+  targets: { teacherChat:'', principalChat:'' }
+};
+function opts() {
+  const b = (S() && S().meta && S().meta.bale) || {};
+  const mg = (a, x) => Object.assign({}, a, x || {});
+  return { student: mg(DEF.student, b.student), teacher: mg(DEF.teacher, b.teacher), auto: mg(DEF.auto, b.auto), privacy: mg(DEF.privacy, b.privacy), targets: mg(DEF.targets, b.targets) };
+}
+function saveOpts(o, msg) {
+  return send('settings.patch', { path: 'meta.bale', value: o }, st => { st.meta.bale = o; }, { msg: msg || 'ذخیره شد', sound: 'pop' });
+}
+const SL = { report:'📊 کارنامه', rank:'🏆 رتبه', att:'📅 حضور', grades:'📝 نمرات', subs:'📚 درس‌ها', pts:'⭐ امتیاز', court:'⚖️ احکام', grp:'🧩 گروه', role:'🏅 مسئولیت', ai:'🧠 تحلیل', quiz:'🧠 آزمون', poll:'🗳️ نظرسنجی', news:'📰 اخبار', info:'🏫 کلاس', msg:'📞 پیام به معلم', unreg:'🚪 لغو ثبت‌نام' };
+const TL = { today:'📊 امروز کلاس', absent:'🚨 غایبین', week:'📈 هفتگی', top:'🏆 برترین‌ها', risk:'⚠️ نیازمند توجه', groups:'🧩 گروه‌ها', asmt:'📝 ارزشیابی', regs:'📱 ثبت‌نام‌ها', bcnews:'📢 خبر همگانی', bc:'📨 پیام همگانی', search:'🔍 جستجو' };
+const AL = { absent:'🚨 هشدار غیبت به دانش‌آموز', lowGrade:'📉 هشدار نمرهٔ پایین', discipline:'⚠️ هشدار امتیاز منفی', daily:'📅 گزارش روزانه به معلم/مدیر', weekly:'📈 گزارش هفتگی به معلم/مدیر', welcome:'🎉 پیام خوش‌آمد در ثبت‌نام' };
+const PL = { showRank:'🏆 نمایش رتبه به دانش‌آموز', showClassAvg:'📊 نمایش میانگین کلاس', showMembers:'👥 نمایش نام اعضای گروه' };
+function swRow(g, k, label, on) {
+  return '<div class="srow"><span class="sl">' + label + '</span><span class="switch"><input type="checkbox" ' + (on ? 'checked' : '') + ' data-chg="bpOpt" data-g="' + g + '" data-k="' + k + '"><i></i></span></div>';
+}
+function bpFeatures() {
+  const o = opts();
+  const grp = (g, labels) => Object.keys(labels).map(k => swRow(g, k, labels[k], o[g][k] !== false)).join('');
+  return '<div class="grid g2" style="align-items:start">'
+    + '<div class="card"><div class="spread mb"><h3>👦 دکمه‌های دانش‌آموز</h3><div class="row"><button type="button" class="btn sm ghost" data-act="bpAll" data-g="student" data-v="1">همه روشن</button><button type="button" class="btn sm ghost" data-act="bpAll" data-g="student" data-v="0">همه خاموش</button></div></div>' + grp('student', SL) + '</div>'
+    + '<div class="card"><div class="spread mb"><h3>👨‍🏫 دکمه‌های معلم/مدیر</h3><div class="row"><button type="button" class="btn sm ghost" data-act="bpAll" data-g="teacher" data-v="1">همه روشن</button><button type="button" class="btn sm ghost" data-act="bpAll" data-g="teacher" data-v="0">همه خاموش</button></div></div>' + grp('teacher', TL) + '</div>'
+    + '<div class="card"><h3 class="mb">🤖 ارسال خودکار</h3>' + grp('auto', AL) + '<p class="small muted mt">ارسال خودکار وقتی پنل معلم باز باشد فعال است (پس از هر ثبت).</p></div>'
+    + '<div class="card"><h3 class="mb">🔒 حریم خصوصی</h3>' + grp('privacy', PL)
+    + '<div class="divider"></div><h3 class="mb">🎯 گیرندگان گزارش</h3>'
+    + '<div class="field"><label class="lbl">شناسهٔ چت معلم</label><input class="input" id="bpTChat" dir="ltr" value="' + esc(o.targets.teacherChat || '') + '"></div>'
+    + '<div class="field"><label class="lbl">شناسهٔ چت مدیر</label><input class="input" id="bpPChat" dir="ltr" value="' + esc(o.targets.principalChat || '') + '"></div>'
+    + '<button type="button" class="btn sm" data-act="bpTargets">💾 ذخیرهٔ گیرندگان</button></div>'
+    + '</div>';
+}
+CHG.bpOpt = el => {
+  const o = opts(), g = el.dataset.g, k = el.dataset.k;
+  o[g][k] = el.checked;
+  saveOpts(o, (el.checked ? '✅ فعال شد: ' : '⛔ غیرفعال شد: ') + k);
+};
+ACT.bpAll = el => {
+  const o = opts(), g = el.dataset.g, v = el.dataset.v === '1';
+  Object.keys(o[g]).forEach(k => o[g][k] = v);
+  saveOpts(o, v ? '✅ همه فعال شد' : '⛔ همه غیرفعال شد');
+};
+ACT.bpTargets = () => {
+  const o = opts();
+  o.targets.teacherChat = ($('#bpTChat') && $('#bpTChat').value.trim()) || '';
+  o.targets.principalChat = ($('#bpPChat') && $('#bpPChat').value.trim()) || '';
+  saveOpts(o, '💾 گیرندگان ذخیره شد');
+};
+
+/* ---------- ارسال خودکار پس از هر ثبت ---------- */
+const AUTOKEY = k => 'sh_bale_auto_' + k;
+const seen = k => !!LS.get(AUTOKEY(k), null);
+const mark = k => LS.set(AUTOKEY(k), Date.now());
+async function push(chat, text) { if (!chat) return; try { await api('send', { chat_id: chat, text: text }); } catch (e) {} }
+function chatOfSid(sid) { const r = BP.regs.find(x => x.sid === sid || String(x.code) === String((stuById(S(), sid) || {}).code)); return r ? r.chat_id : ''; }
+function teacherChats() {
+  const o = opts(), out = [];
+  if (o.targets.teacherChat) out.push(o.targets.teacherChat);
+  if (o.targets.principalChat) out.push(o.targets.principalChat);
+  BP.regs.filter(r => r.role === 'teacher' || r.role === 'principal').forEach(r => { if (!out.includes(r.chat_id)) out.push(r.chat_id); });
+  return out;
+}
+async function autoAfter(type, payload) {
+  if (!isT() || !S()) return;
+  const o = opts();
+  if (!BP.loaded) await loadRegs();
+  const st = S(), lowKey = (st.levels[st.levels.length - 1] || {}).key;
+
+  if (type === 'att.set' && o.auto.absent && payload && payload.status === 'absent') {
+    const s = stuById(st, payload.sid); const k = 'ab:' + payload.sid + ':' + payload.date;
+    if (s && !seen(k)) { mark(k); await push(chatOfSid(s.id), '⚠️ <b>غیبت ثبت شد</b>\n👤 ' + s.name + '\n📅 ' + jLabel(payload.date) + '\nلطفاً علت را به معلم اطلاع دهید.'); }
+  }
+  if (type === 'grade.set' && o.auto.lowGrade && payload && payload.value === lowKey) {
+    const s = stuById(st, payload.sid); const k = 'lg:' + payload.aid + ':' + payload.sub + ':' + payload.sid;
+    if (s && !seen(k)) { mark(k); await push(chatOfSid(s.id), '📉 <b>نیاز به تلاش بیشتر</b>\n👤 ' + s.name + '\n📚 ' + payload.sub + '\nبا تمرین روزانه بهتر می‌شوی 💪'); }
+  }
+  if (type === 'disc.add' && o.auto.discipline && payload && Number(payload.points) < 0) {
+    const s = stuById(st, payload.sid); const k = 'ds:' + (payload.id || '');
+    if (s && !seen(k)) { mark(k); await push(chatOfSid(s.id), '⚠️ <b>رویداد انضباطی</b>\n👤 ' + s.name + '\n📝 ' + (payload.reason || '') + '\n⭐ ' + fa(payload.points)); }
+  }
+  if (o.auto.daily && /^att\./.test(type)) {
+    const d = todayISO(), k = 'dy:' + d;
+    if (st.attendance && st.attendance[d] && Object.keys(st.attendance[d]).length && !seen(k)) {
+      mark(k); const txt = repText('daily');
+      for (const c of teacherChats()) await push(c, txt);
+    }
+  }
+  if (o.auto.weekly) {
+    const d = todayISO(), k = 'wk:' + d;
+    if (wdIdx(d) === 5 && !seen(k)) { mark(k); const txt = repText('week'); for (const c of teacherChats()) await push(c, txt); }
+  }
+}
+const _baseSend = window.send;
+window.send = async function (type, payload, patch, o2) {
+  const r = await _baseSend.call(this, type, payload, patch, o2);
+  try { if (r !== null) await autoAfter(type, payload); } catch (e) { console.warn('bale auto', e); }
+  return r;
+};
 const code = () => String((S() && S().meta && (S().meta.teacherCode || S().meta.principalCode)) || '');
 
 async function api(action, extra) {
@@ -117,19 +219,27 @@ function bpSettings() {
     '<div class="ins"><span class="ii">🔐</span><span>اگر توکن لو رفته، در @BotFather بله <code>/revoke</code> بزن و توکن جدید را در Vercel جایگزین کن.</span></div></div>' +
     '<div class="card"><h3 class="mb">📖 دستورات ربات</h3><div class="tw"><table class="tbl" style="min-width:420px"><thead><tr><th>دستور</th><th>کار</th></tr></thead><tbody>' + cmds + '</tbody></table></div></div>';
 }
-
 function panelView() {
   const done = studentRegs().length, total = S().students.length;
   const tabs = [
     ['home', '🏠 نمای کلی'],
     ['regs', '✅ ثبت‌نام‌ها (' + fa(done) + ')'],
     ['pending', '⏳ در انتظار (' + fa(total - done) + ')'],
+    ['features', '🧩 امکانات'],
     ['bc', '📢 پیام همگانی'],
     ['reports', '📊 گزارش‌ها'],
     ['settings', '⚙️ ربات']
   ];
-  const tabHtml = tabs.map(x => '<button type="button" class="' + (BP.tab === x[0] ? 'on' : '') + '" data-act="bpTab" data-tab="' + x[0] + '">' + x[1] + '</button>').join('');
-  const body = BP.tab === 'home' ? bpHome() : BP.tab === 'regs' ? bpRegs() : BP.tab === 'pending' ? bpPending() : BP.tab === 'bc' ? bpBC() : BP.tab === 'reports' ? bpReports() : bpSettings();
+  const tabHtml = tabs.map(function (x) {
+    return '<button type="button" class="' + (BP.tab === x[0] ? 'on' : '') + '" data-act="bpTab" data-tab="' + x[0] + '">' + x[1] + '</button>';
+  }).join('');
+  const body = BP.tab === 'home' ? bpHome()
+    : BP.tab === 'regs' ? bpRegs()
+    : BP.tab === 'pending' ? bpPending()
+    : BP.tab === 'features' ? bpFeatures()
+    : BP.tab === 'bc' ? bpBC()
+    : BP.tab === 'reports' ? bpReports()
+    : bpSettings();
   const errHtml = BP.err ? '<div class="card mb" style="border-color:var(--anar)"><b class="small">⚠️ ' + esc(BP.err) + '</b></div>' : '';
   return pageHead('📱 ربات بله کلاس', 'ثبت‌نام دانش‌آموزان، ارسال پیام و گزارش، مدیریت منوی ربات',
     '<button type="button" class="btn sm soft" data-act="bpReload">🔄 تازه‌سازی</button>') +
