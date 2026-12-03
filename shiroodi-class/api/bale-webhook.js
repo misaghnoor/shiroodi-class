@@ -104,10 +104,42 @@ const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-$
 const today = () => iso(new Date());
 const shift = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return iso(d); };
 const jl = s => { const [y,m,d] = String(s).slice(0,10).split('-').map(Number); const j = toJ(y,m,d); return `${fa(j.jd)} ${JM[j.jm-1]} ${fa(j.jy)}`; };
-const sc = (st, g) => { if (g == null || g === '') return null; if (typeof g === 'number') return g; const l = (st.levels||[]).find(x=>x.key===g); return l ? l.score : null; };
-const lv = (st, g) => { const l = (st.levels||[]).find(x=>x.key===g); return l ? `${l.icon||''} ${l.label}` : String(g ?? '—'); };
-const MX = st => Math.max(1, ...(st.levels||[]).map(x=>x.score||4));
-const NM = st => st.meta?.numericMax || 20;
+/* ---------- خواندن مقاوم نمره (توصیفی/عددی، هر نام فیلد) ---------- */
+const toEn = s => String(s ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+const NM = st => Number(st.meta?.numericMax) || 20;
+function LVI(st) {
+  const ls = Array.isArray(st.levels) ? st.levels : [];
+  const vals = ls.map((l, i) => {
+    for (const k of ['score', 'mid', 'value', 'val', 'points', 'weight', 'n', 'v']) {
+      const x = Number(l?.[k]); if (Number.isFinite(x)) return x;
+    }
+    return ls.length - i;               // پیش‌فرض: سطح اول بالاترین
+  });
+  return { ls, vals, max: Math.max(1, ...vals) };
+}
+const MX = st => LVI(st).max;
+function fracOf(st, g) {                 // کسر ۰..۱ از هر نمره
+  if (g == null || g === '') return null;
+  const { ls, vals, max } = LVI(st);
+  if (typeof g === 'number') return Math.max(0, Math.min(1, g / NM(st)));
+  const i = ls.findIndex(x => String(x.key) === String(g));
+  if (i > -1) return Math.max(0, Math.min(1, vals[i] / max));
+  const t = toEn(g).trim();
+  if (t !== '' && Number.isFinite(Number(t))) return Math.max(0, Math.min(1, Number(t) / NM(st)));
+  const j = ls.findIndex(x => String(x.label) === String(g));
+  if (j > -1) return Math.max(0, Math.min(1, vals[j] / max));
+  return null;
+}
+const sc = (st, g) => { const f = fracOf(st, g); return f == null ? null : f * MX(st); };
+function lv(st, g) {
+  if (g == null || g === '') return '—';
+  const { ls } = LVI(st);
+  const i = ls.findIndex(x => String(x.key) === String(g));
+  if (i > -1) return `${ls[i].icon || ''} ${ls[i].label || ''}`.trim();
+  const t = toEn(g).trim();
+  if (t !== '' && Number.isFinite(Number(t))) return fa(Number(t));
+  return String(g);
+}
 const sidOf = (st, code) => (st.students||[]).find(x => String(x.code) === String(code))?.id;
 
 function calc(st, sid) {
