@@ -14,6 +14,7 @@ export default async function handler(req, res) {
     const session = await getSession(token);
     if (!session) return res.status(401).json({ error: 'unauthorized', message: 'نشست نامعتبر است؛ دوباره وارد شوید.' });
     const cmd = req.body?.cmd;
+    const CMDS = (cmd && cmd.type === 'batch' && Array.isArray(cmd.cmds)) ? cmd.cmds.slice(0, 60) : [cmd];
     if (!cmd || typeof cmd.type !== 'string') return res.status(400).json({ error: 'bad_command', message: 'فرمان نامعتبر.' });
     const out = await mutateStore(cmd, session);
     const state = C.viewFor(out.state, session);
