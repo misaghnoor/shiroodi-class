@@ -142,38 +142,135 @@ $('#syncTxt').textContent = text;
 $('#offline').classList.toggle('hidden', Net.online);
 }
 /* ================= mutation pipeline ================= */
-async function send(type, payload, patch, opts = {}) {
-if (!Net.online && Net.mode === 'server') { toast('اتصال به سرور برقرار نیست؛ تغییر ثبت نشد.', 'err', { label: 'تلاش مجدد', cb: () => send(type, payload, patch, opts) }, 8000); return null; }
-const before = clone(ST);
-const cmd = { type, cid: uid(), ...payload };
-if (patch) { try { patch(ST); } catch (e) { console.warn('patch', e); } render(true); }
-UI.pending++; syncStatus('busy', 'در حال ثبت…');
+/* ================= pipeline ثبت سریع ================= */
+const FAST = new Set(['grade.set', 'att.set', 'settings.patch', 'level.patch', 'group.update']);
+const MQ = { q: [], t: null, first: 0, chain: Promise.resolve(), raf: 0, noBatch: false, errAt: 0 };
+
+function scheduleRender() { if (MQ.raf) return; MQ.raf = requestAnimationFrame(() => { MQ.raf = 0; try { render(true); } catch (e) { console.warn(e); } }); }
+function applyPatch(p) { if (!p) return; try { p(ST); } catch (e) { console.warn('patch', e); } }
+function idleStatus() { if (!UI.pending) syncStatus(Net.online ? '' : 'err', Net.online ? (Net.mode === 'server' ? 'همگام با سرور' : 'نمایشی همگام') : 'آفلاین'); }
+function keyOf(c) {
+if (c.type === 'grade.set') return 'g:' + c.aid + '|' + c.sub + '|' + c.sid;
+if (c.type === 'att.set') return 'a:' + c.date + '|' + c.sid;
+if (c.type === 'settings.patch') return 's:' + c.path;
+if (c.type === 'level.patch') return 'l:' + c.index + '|' + c.field;
+if (c.type === 'group.update') return 'u:' + c.id;
+return null;
+}
+function failOnce(msg, retry) {
+const n = Date.now(); if (n - MQ.errAt < 2500) return; MQ.errAt = n;
+toast(msg || 'ثبت تغییر ناموفق بود', 'err', retry ? { label: 'تلاش مجدد', cb: retry } : null, 7000);
+Sound.play('err');
+}
+/* تلاش بی‌صدا برای برخوردها و خطاهای گذرا */
+async function commit(cmds, tries = 4) {
+const body = cmds.length === 1 ? cmds[0] : { type: 'batch', cid: uid(), cmds };
+for (let i = 0; ; i++) {
 try {
-const r = await Net.mutate(cmd);
-ST = r.state; Net.rev = r.revision; Net.online = true; Net.lastError = null; UI.lastSync = Date.now();
-render(true);
+const r = await Net.mutate(body);
+if (r && r.state) ST = r.state;
+Net.rev = r.revision; Net.online = true; Net.lastError = null; UI.lastSync = Date.now();
+return r;
+} catch (e) {
+const transient = e.status === 409 || e.status === 0 || e.status >= 500 || e.message === 'Failed to fetch';
+if (e.status === 401 || !transient || i >= tries - 1) throw e;
+await new Promise(z => setTimeout(z, 110 * (i + 1)));
+}
+}
+}
+async function commitSafe(cmds) {
+if (cmds.length > 1 && !MQ.noBatch) {
+try { return await commit(cmds); }
+catch (e) {
+if (e.status === 401) throw e;
+if (e.status === 400 || e.status === 422 || /unknown|نامعتبر|batch/i.test(e.message || '')) MQ.noBatch = true;
+}
+}
+let last = null; for (const c of cmds) last = await commit([c]); return last;
+}
+function plan() {
+const n = Date.now(); if (!MQ.first) MQ.first = n;
+clearTimeout(MQ.t);
+if (MQ.q.length >= 30 || n - MQ.first > 600) { MQ.first = 0; flush(); return; }
+MQ.t = setTimeout(() => { MQ.first = 0; flush(); }, 150);
+}
+function flush() {
+clearTimeout(MQ.t); MQ.t = null;
+if (!MQ.q.length) return;
+const items = MQ.q.splice(0, MQ.q.length);
+MQ.chain = MQ.chain.then(async () => {
+try {
+const r = await commitSafe(items.map(x => x.cmd));
+const m = items.find(x => x.opts && x.opts.msg); if (m) toast(m.opts.msg, 'ok');
+Sound.play('tap');
+items.forEach(x => x.resolve(r && r.result));
+scheduleRender();
+} catch (e) {
+items.forEach(x => x.resolve(null));
+if (e.status === 401) { SS.del('sh12_sess'); toast('نشست منقضی شده؛ دوباره وارد شوید.', 'err'); setTimeout(() => location.reload(), 1200); }
+else {
+if (e.status === 0 || e.message === 'Failed to fetch') { Net.online = false; syncStatus('err', 'آفلاین'); }
+failOnce(e.message, () => { items.forEach(x => { UI.pending++; MQ.q.push(x); }); plan(); });
+try { await pull(true); } catch {}
+MQ.q.forEach(x => applyPatch(x.patch));
+scheduleRender();
+}
+} finally {
+UI.pending = Math.max(0, UI.pending - items.length);
+idleStatus();
+}
+}).catch(() => {});
+}
+async function send(type, payload, patch, opts = {}) {
+if (!Net.online && Net.mode === 'server') { toast('اتصال به سرور برقرار نیست؛ تغییر ثبت نشد.', 'err'); return null; }
+const cmd = { type, cid: uid(), ...payload };
+
+/* مسیر سریع: خوش‌بینانه + دسته‌ای */
+if (FAST.has(type)) {
+applyPatch(patch); scheduleRender();
+const k = keyOf(cmd);
+if (k) {
+const i = MQ.q.findIndex(x => x.key === k);
+if (i > -1) { const old = MQ.q[i]; MQ.q[i] = { cmd, patch, opts, key: k, resolve: old.resolve }; plan(); return old.promise; }
+}
+let resolve; const promise = new Promise(r => resolve = r);
+MQ.q.push({ cmd, patch, opts, key: k, resolve });
+UI.pending++; syncStatus('busy', 'در حال ثبت…');
+plan();
+return promise;
+}
+
+/* مسیر عادی: پشت‌سرهم، بدون rollback کل داده */
+const before = opts.undo ? clone(ST) : null;
+applyPatch(patch); scheduleRender();
+UI.pending++; syncStatus('busy', 'در حال ثبت…');
+const job = MQ.chain.then(async () => {
+try {
+const r = await commit([cmd]);
 if (opts.msg) toast(opts.msg, 'ok');
 Sound.play(opts.sound === undefined ? 'ok' : opts.sound);
-if (opts.undo && isT()) {
-toast(opts.msg || 'تغییر اعمال شد', 'ok', {
-label: 'بازگردانی', cb: async () => {
-try { const rr = await Net.mutate({ type: 'data.replace', cid: uid(), state: before }); ST = rr.state; Net.rev = rr.revision; render(true); toast('بازگردانی شد', 'ok'); }
+scheduleRender();
+if (opts.undo && isT() && before) {
+toast(opts.msg || 'تغییر اعمال شد', 'ok', { label: 'بازگردانی', cb: async () => {
+try { const rr = await Net.mutate({ type: 'data.replace', cid: uid(), state: before }); ST = rr.state; Net.rev = rr.revision; scheduleRender(); toast('بازگردانی شد', 'ok'); }
 catch (e) { toast('بازگردانی ناموفق: ' + e.message, 'err'); }
+} }, 9000);
 }
-}, 9000);
-}
-return r.result;
+return r && r.result;
 } catch (e) {
-ST = before; render(true);
 if (e.status === 401) { SS.del('sh12_sess'); toast('نشست منقضی شده است؛ دوباره وارد شوید.', 'err'); setTimeout(() => location.reload(), 1200); return null; }
 if (e.status === 0 || e.message === 'Failed to fetch') { Net.online = false; syncStatus('err', 'آفلاین'); }
-toast(e.message || 'ثبت تغییر ناموفق بود', 'err', { label: 'تلاش مجدد', cb: () => send(type, payload, patch, opts) }, 9000);
-Sound.play('err');
+failOnce(e.message, () => send(type, payload, patch, opts));
+try { await pull(true); } catch {}
+scheduleRender();
 return null;
 } finally {
 UI.pending = Math.max(0, UI.pending - 1);
-if (!UI.pending) syncStatus(Net.online ? '' : 'err', Net.online ? (Net.mode === 'server' ? 'همگام با سرور' : 'نمایشی همگام') : 'آفلاین');
+idleStatus();
 }
+});
+MQ.chain = job.catch(() => {});
+return job;
 }
 async function pull(force = false) {
 if (!SESS || Net.busy) return;
